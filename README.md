@@ -1,5 +1,4 @@
- Super Mario Game
-Name                Roll Number
+ Super Mario Game:
 Bushra              25F0597
 
 Midhat Batool       25F0558
