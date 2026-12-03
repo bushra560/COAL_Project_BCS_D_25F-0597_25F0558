@@ -70,7 +70,7 @@ KEY_ENTER           equ 1Ch
 KEY_ESCAPE          equ 01h
 
 ; GAME LIMITS: APPENDIX A.4
-STARTING_LIVES      equ 3
+STARTING_LIVES      equ 1
 MAX_LIVES           equ 99
 SMALL_HP            equ 1
 SUPER_HP            equ 2
@@ -96,6 +96,7 @@ mushroom_x:      dw 0
 mushroom_y:      dw 0
 mushroom_vx:     dw 2
 mushroom_vy:     dw 0
+mushroom_rise:   db 0              ; <<< NEW
 level_won:       db 0
 
 popup_coin_active: db 0
@@ -324,7 +325,7 @@ db TILE_QUESTION_MUSH
 times 11 db TILE_SKY
 times 4 db TILE_COIN
 times 9 db TILE_SKY
-db TILE_MUSHROOM
+db TILE_SKY
 times 16 db TILE_SKY
 db TILE_FLAG
 db TILE_SKY
@@ -2190,9 +2191,11 @@ IST_Passable:
 
 ; Input: AX = points to add to 32-bit score
 AddScore:
+    mov [last_award],ax          ; <<< NEW
     add [score_low],ax
     adc word [score_high],0
     ret
+  
 
 ; Input: AX = pixel X, DX = pixel Y of block hit from below
 HitBlockFromBelow:
@@ -2237,23 +2240,35 @@ pop dx
 
 HBFB_Brick:
     cmp byte [hero_hp],SUPER_HP
-    jne HBFB_Done
+   je HBFB_BrickBreak           ; changed
+    jmp HBFB_Done                ; changed (jmp has no distance limit)
+HBFB_BrickBreak:                 ; new label
     mov byte [working_map+si],TILE_SKY
     mov ax,50
     call AddScore
+    mov bx,cx                    ; <<< NEW
+    shl bx,4                     ; <<< NEW
+    shl dx,4                     ; <<< NEW
+    sub dx,8                     ; <<< NEW
+    call SpawnPopup              ; <<< NEW
     jmp HBFB_Done
 
 HBFB_MushBlock:
     mov byte [working_map+si],TILE_EMPTY
     mov byte [mushroom_active],1
+    mov byte [mushroom_rise],8          ; NEW: 8 frames x 2px = 16px rise
     shl cx,4
     mov [mushroom_x],cx
-    dec dx
-    shl dx,4
-    mov [mushroom_y],dx
+    shl dx,4                            ; CHANGED: no "dec dx" any more,
+    mov [mushroom_y],dx                 ; it starts inside the block
     mov word [mushroom_vx],2
     mov word [mushroom_vy],0
-jmp HBFB_Done
+    mov ax,[hero_x]                     ; run AWAY from Mario
+    cmp ax,[mushroom_x]
+    jbe HBFB_MushGo
+    mov word [mushroom_vx],-2
+HBFB_MushGo:
+    jmp HBFB_Done
 
 HBFB_CoinBlock:
     mov byte [working_map+si],TILE_EMPTY
@@ -2269,6 +2284,10 @@ HBFB_CoinBlock:
     shl dx,4
     mov [popup_coin_y],dx
     mov byte [popup_coin_timer],8   ; Visible for 30 frames
+    mov ax,200                   ; <<< NEW
+    mov bx,cx                    ; <<< NEW
+    sub dx,16                    ; <<< NEW
+    call SpawnPopup              ; <<< NEW
     jmp HBFB_Done
 
 HBFB_Done:
@@ -2321,6 +2340,12 @@ CLAP_Coin:
     inc word [coins]
     mov ax,200
     call AddScore
+     shl cx,4                     ; <<< NEW
+    mov dx,bx                    ; <<< NEW
+    shl dx,4                     ; <<< NEW
+    sub dx,8                     ; <<< NEW
+    mov bx,cx                    ; <<< NEW
+    call SpawnPopup              ; <<< NEW
     jmp CLAP_Done
 
 CLAP_Flag:
@@ -2522,7 +2547,25 @@ MHY_ApplyGravity:
     mov ax,[hero_velocity_y]
     add [hero_y],ax
 
+    ; Prevent Mario from going above the playable screen
+    cmp byte [hero_hp],SUPER_HP
+    jne MHY_SmallLimit
+
+    cmp word [hero_y],32
+    jge MHY_Continue
+    mov word [hero_y],32
+    mov word [hero_velocity_y],0
+    jmp MHY_Continue
+
+MHY_SmallLimit:
+    cmp word [hero_y],16
+    jge MHY_Continue
+    mov word [hero_y],16
+    mov word [hero_velocity_y],0
+
+MHY_Continue:
     cmp word [hero_velocity_y],10
+
     jge MHY_CheckVertical
     add word [hero_velocity_y],2
 
@@ -2626,6 +2669,8 @@ MHY_Done:
     ret
 
 ; Moves Mushroom, applies gravity, and transforms Mario into Super Mario on touch
+
+
 UpdateMushroom:
     push ax
     push bx
@@ -2637,6 +2682,13 @@ UpdateMushroom:
     jmp UM_Done
 
 UM_Active:
+    cmp byte [mushroom_rise],0
+    je UM_Walk
+    sub word [mushroom_y],2
+    dec byte [mushroom_rise]
+    jmp UM_Done
+
+UM_Walk:
     ; Horizontal movement
     mov ax,[mushroom_x]
     add ax,[mushroom_vx]
@@ -2649,13 +2701,17 @@ UM_Active:
     cmp word [mushroom_vx],0
     jl UM_CheckLeft
     add bx,15
+
 UM_CheckLeft:
     mov dx,[mushroom_y]
     add dx,8
+
+    push ax
     push dx
     push bx
     call GetTile
     call IsSolidTile
+    pop ax
     jc UM_ReverseX
 
     mov [mushroom_x],ax
@@ -2695,7 +2751,7 @@ UM_CheckPit:
     jmp UM_Done
 
 UM_CheckCollect:
-    ; AABB overlap between Mario and Mushroom
+    ; Check horizontal overlap from both sides
     mov ax,[hero_x]
     add ax,15
     cmp ax,[mushroom_x]
@@ -2706,6 +2762,7 @@ UM_CheckCollect:
     cmp ax,[hero_x]
     jl UM_Done
 
+    ; Check vertical overlap
     mov ax,[hero_y]
     add ax,15
     cmp ax,[mushroom_y]
@@ -2715,6 +2772,7 @@ UM_CheckCollect:
     cmp byte [hero_hp],SUPER_HP
     jne UM_TopReady
     sub bx,16
+
 UM_TopReady:
     mov ax,[mushroom_y]
     add ax,15
@@ -2724,8 +2782,16 @@ UM_TopReady:
     ; Collected! Grow into Super Mario
     mov byte [mushroom_active],0
     mov byte [hero_hp],SUPER_HP
+
+call AddLife 
+
     mov ax,1000
     call AddScore
+
+    mov bx,[mushroom_x]
+    mov dx,[mushroom_y]
+    sub dx,8
+    call SpawnPopup
 
 UM_Done:
     pop dx
@@ -2849,6 +2915,9 @@ death_pit:      db 0
 hero_hidden:    db 0
 win_phase:      db 0
 stomp_chain:    db 0
+bounce_pend:    db 0               ; <<< NEW
+bounce_y:       dw 0               ; <<< NEW
+bounce_vy:      dw 0               ; <<< NEW
 
 invuln_timer:   dw 0
 state_timer:    dw 0
@@ -2864,7 +2933,7 @@ font_seg:       dw 0
 ; Enemy runtime records (authoritative positions / states).
 ; enemy_x / enemy_y of your original data are only used for drawing;
 ; SyncEnemies copies the live values into them each frame.
-enemy_start_x:  dw 160,272,416,704,496,768
+enemy_start_x:  dw 208,222,720,880,500,768
 en_x:           dw 160,272,416,704,496,768
 en_y:           dw 144,144,144,144,144,144
 en_timer:       dw 0,0,0,0,0,0
@@ -3473,8 +3542,7 @@ EW_Probe:
     call EnemyBlockedBy             ; another enemy in front?
     jc EW_Turn
 
-    cmp byte [enemy_type+bx],1
-    jne EW_Apply
+  
     mov di,[en_y+si]
     add di,16
     push di
@@ -3586,6 +3654,8 @@ SK_AbsY:
     push ax
     mov ax,500
     call AddScore
+     push bx                      ; <<< NEW
+    call AwardAtEnemy            ; <<< NEW
     pop ax
 SK_Next:
     inc bx
@@ -3899,6 +3969,8 @@ KickShell:
 KS_Go:
     mov ax,400
     call AddScore
+      push bx                      ; <<< NEW
+    call AwardAtEnemy            ; <<< NEW
     pop si
     pop bx
     pop ax
@@ -3949,17 +4021,20 @@ HS_Koopa:
     mov byte [en_state+bx],EN_SHELL
     mov byte [en_grace+bx],SHELL_GRACE_TIME
 HS_Points:
+    mov word [last_award],0      ; <<< NEW
     call StompScore
+    push bx                      ; <<< NEW
+    call AwardAtEnemy            ; <<< NEW
 HS_Bounce:
     mov ax,[en_y+si]
     sub ax,16
-    mov [hero_y],ax                 ; feet on top of the enemy
-    mov word [hero_velocity_y],-10
+    mov [bounce_y],ax               ; CHANGED: stored, applied later
+    mov word [bounce_vy],-10
     cmp byte [key_state+KEY_SPACE],1
     jne HS_Set
-    mov word [hero_velocity_y],-15  ; higher bounce when jump held
+    mov word [bounce_vy],-15
 HS_Set:
-    mov byte [hero_on_ground],0
+    mov byte [bounce_pend],1        ; CHANGED
     pop si
     pop bx
     pop ax
@@ -3967,6 +4042,7 @@ HS_Set:
     ret 2
 
 ; HeroEnemyContact [BP+4] = index : decides stomp / kick / hurt (Sec 5.6)
+
 HeroEnemyContact:
     push bp
     mov bp,sp
@@ -3978,30 +4054,49 @@ HeroEnemyContact:
     mov si,bx
     shl si,1
 
-    cmp byte [en_grace+bx],0        ; kick grace: ignore Mario
+    cmp byte [en_grace+bx],0
     je HC_Check
     jmp HC_Done
+
 HC_Check:
-    cmp word [hero_velocity_y],0    ; stomp = falling + feet in upper part
+    cmp word [hero_velocity_y],0
     jle HC_NotStomp
+
     mov ax,[hero_y]
     add ax,16
     sub ax,[en_y+si]
     cmp ax,14
     jg HC_NotStomp
+
     push bx
     call HeroStompEnemy
     jmp HC_Done
+
 HC_NotStomp:
     cmp byte [en_state+bx],EN_SHELL
-    jne HC_Hurt
+    je HC_KickShell
+
+    cmp byte [en_state+bx],EN_SLIDE
+    je HC_StopSlide
+
+    jmp HC_Hurt
+
+HC_KickShell:
     push bx
     call KickShell
     jmp HC_Done
+
+HC_StopSlide:
+    ; Mario safely stops a moving shell by touching it
+    mov byte [en_state+bx],EN_SHELL
+    mov byte [en_grace+bx],SHELL_GRACE_TIME
+    jmp HC_Done
+
 HC_Hurt:
     cmp word [invuln_timer],0
     jne HC_Done
     call HurtHero
+
 HC_Done:
     pop si
     pop bx
@@ -4063,18 +4158,31 @@ HV1_Done:
 
 ; HeroVsEnemies : Mario against the whole enemy table
 HeroVsEnemies:
+    push ax
     push bx
+    mov byte [bounce_pend],0        ; NEW
     xor bx,bx
 HV_Loop:
     cmp bx,[enemy_count]
-    jae HV_Done
+    jae HV_Apply
     push bx
     call HeroVsOne
     inc bx
     jmp HV_Loop
+HV_Apply:                           ; NEW: apply the bounce once, after all enemies
+    cmp byte [bounce_pend],0
+    je HV_Done
+    mov ax,[bounce_y]
+    mov [hero_y],ax
+    mov ax,[bounce_vy]
+    mov [hero_velocity_y],ax
+    mov byte [hero_on_ground],0
+    mov byte [bounce_pend],0
 HV_Done:
     pop bx
+    pop ax
     ret
+
 
 ; CheckPitDeath : your MoveHeroY silently resets Mario when he falls
 ; into a pit (x jumps back to 32, camera 0). Detect that jump here
@@ -4183,6 +4291,7 @@ DrawGameFrame:
     call DrawEnemies
     call DrawEnemyExtras
     call DrawHero
+     call DrawPopups              ; <<< NEW
     call DrawHUD
     ret
 
@@ -4213,6 +4322,7 @@ ResetLevel:
     mov byte [win_phase],0
     mov word [prev_hero_x],32
     mov word [prev_camera],0
+     call ResetPopups             ; <<< NEW
     ret
 
 NewGame:
@@ -4567,6 +4677,7 @@ SP_NoPit:
 SP_NotWon:
     call UpdateMushroom             ; 4. mushroom + enemies
     call UpdatePopupCoin
+     call UpdatePopups            ; <<< NEW
     call UpdateEnemies
     call HeroVsEnemies              ; 5. stomp / hurt / kick
     cmp byte [need_die],1
@@ -4693,7 +4804,7 @@ ST_WinFrame:
     mov byte [win_phase],1
     mov word [state_timer],18       ; about 1 second
     mov byte [hero_on_ground],1
-    mov byte [hero_hidden],1        ; Mario disappears into the castle
+
 WN_Store:
     mov [hero_y],ax
     jmp WN_Draw
@@ -4816,6 +4927,140 @@ GO_Stay:
 ST_ExitFrame:
     jmp ExitGame
 
+    ; ================= SCORE POPUPS (new) =================
+POPUP_MAX       equ 4
+POPUP_LIFE      equ 24                 ; frames visible (~1.3 s)
+
+last_award:     dw 0                   ; filled by AddScore
+pop_pts:        dw 0,0,0,0
+pop_x:          dw 0,0,0,0             ; world X
+pop_y:          dw 0,0,0,0             ; screen Y
+pop_life:       db 0,0,0,0
+
+; AX = points, BX = world x, DX = y.  Preserves all registers.
+SpawnPopup:
+    push cx
+    push si
+    push di
+    xor si,si
+    mov cx,POPUP_MAX
+SPU_Find:
+    cmp byte [pop_life+si],0
+    je SPU_Got
+    inc si
+    loop SPU_Find
+    xor si,si                          ; all busy -> reuse slot 0
+SPU_Got:
+    mov di,si
+    shl di,1
+    mov [pop_pts+di],ax
+    mov [pop_x+di],bx
+    mov [pop_y+di],dx
+    mov byte [pop_life+si],POPUP_LIFE
+    pop di
+    pop si
+    pop cx
+    ret
+
+; [BP+4] = enemy index. Shows [last_award] above that enemy, then clears it.
+AwardAtEnemy:
+    push bp
+    mov bp,sp
+    push ax
+    push bx
+    push dx
+    push si
+    mov si,[bp+4]
+    shl si,1
+    mov ax,[last_award]
+    or ax,ax
+    jz AAE_Done
+    mov bx,[en_x+si]
+    mov dx,[en_y+si]
+    sub dx,20                          ; above the head
+    call SpawnPopup
+AAE_Done:
+    mov word [last_award],0
+    pop si
+    pop dx
+    pop bx
+    pop ax
+    pop bp
+    ret 2
+
+UpdatePopups:
+    push si
+    push di
+    xor si,si
+UPU_Loop:
+    cmp byte [pop_life+si],0
+    je UPU_Next
+    dec byte [pop_life+si]
+    mov di,si
+    shl di,1
+    sub word [pop_y+di],1              ; float upward
+UPU_Next:
+    inc si
+    cmp si,POPUP_MAX
+    jb UPU_Loop
+    pop di
+    pop si
+    ret
+
+DrawPopups:
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+    xor si,si
+DPU_Loop:
+    cmp byte [pop_life+si],0
+    je DPU_Next
+    mov di,si
+    shl di,1
+    mov ax,[pop_x+di]
+    call EntityScreenX
+    jc DPU_Next
+    mov bx,ax                          ; BX = screen x
+    mov ax,[pop_pts+di]
+    mov cx,2                           ; digits: 50 / 200 / 1000
+    cmp ax,100
+    jb DPU_Draw
+    mov cx,3
+    cmp ax,1000
+    jb DPU_Draw
+    mov cx,4
+DPU_Draw:
+    push word 15                       ; colour
+    push cx                            ; digits
+    push ax                            ; value
+    push word [pop_y+di]
+    push bx
+    call DrawNumber
+DPU_Next:
+    inc si
+    cmp si,POPUP_MAX
+    jb DPU_Loop
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+ResetPopups:
+    push si
+    xor si,si
+RP_Loop:
+    mov byte [pop_life+si],0
+    inc si
+    cmp si,POPUP_MAX
+    jb RP_Loop
+    mov word [last_award],0
+    pop si
+    ret
+    ;============================
 ; ============================= END INSERT =========
 ; =====================================================
 ; PROGRAM START
