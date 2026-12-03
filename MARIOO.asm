@@ -10,7 +10,6 @@ jmp start
 SCREEN_WIDTH        equ 320
 SCREEN_HEIGHT       equ 200
 VIDEO_MODE          equ 13h
-
 TEXT_MODE           equ 03h
 VIDEO_SEGMENT       equ 0A000h
 
