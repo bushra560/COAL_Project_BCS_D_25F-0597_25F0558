@@ -6,7 +6,7 @@ jmp start
 ; MODULE 1: PROGRAM CONSTANTS
 ; =====================================================
 
-; SCREEN
+; SCREEN 
 SCREEN_WIDTH        equ 320
 SCREEN_HEIGHT       equ 200
 VIDEO_MODE          equ 13h
